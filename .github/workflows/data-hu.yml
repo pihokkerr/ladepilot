@@ -24,6 +24,7 @@ jobs:
         run: python pipeline/build.py hu --out out/hu.json
 
       - name: Feltöltés Cloudflare KV-ba
+        if: hashFiles('out/hu.json') != ''
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

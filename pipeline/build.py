@@ -306,10 +306,21 @@ HU_URL = "https://olcsontoltok.hu/api/chargers/map-catalog"
 def fetch_hu():
     req = urllib.request.Request(HU_URL, headers={"User-Agent": "Ladepilot/1.0 (personal, non-commercial)",
                                                   "Accept": "application/json", "Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        raw = resp.read()
-        if resp.headers.get("Content-Encoding") == "gzip":
-            raw = gzip.decompress(raw)
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                raw = resp.read()
+                if resp.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+            break
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+            code = getattr(e, "code", None)
+            if code is not None and code < 500 and code != 429:
+                raise
+            print(f"  map-catalog: attempt {attempt + 1} failed ({e})", file=sys.stderr)
+            if attempt == 3:
+                raise UpstreamDown(f"olcsontoltok.hu: {e}")
+            time.sleep(30 * (attempt + 1))
     print(f"  map-catalog: {len(raw) / 1e6:.1f} MB", file=sys.stderr)
     return json.loads(raw)
 
@@ -411,7 +422,11 @@ def main():
             sys.exit(f"Only {len(sites)} sites parsed – refusing to overwrite good data")
         write(args.out, ops, sites, "E-Control Ladestellenverzeichnis (ladestellen.at)")
     elif args.cmd == "hu":
-        doc = json.load(open(args.input, encoding="utf-8")) if args.input else fetch_hu()
+        try:
+            doc = json.load(open(args.input, encoding="utf-8")) if args.input else fetch_hu()
+        except UpstreamDown as e:
+            print(f"::warning::OTPR (olcsontoltok.hu) nem elérhető, a korábbi adat marad: {e}", file=sys.stderr)
+            sys.exit(0)
         ops, sites = build_hu(doc)
         if len(sites) < 500:
             sys.exit(f"Only {len(sites)} HU sites parsed – refusing to overwrite good data")
