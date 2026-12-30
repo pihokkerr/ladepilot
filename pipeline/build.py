@@ -50,7 +50,7 @@ REFERER = os.environ.get("ECONTROL_REFERER", "https://ladepilot.pages.dev/")
 
 STATUS_CODES = {
     "AVAILABLE": 1,
-    "CHARGING": 2, "OCCUPIED": 2, "RESERVED": 2, "BLOCKED": 2,
+    "CHARGING": 2, "OCCUPIED": 2, "RESERVED": 2, "BLOCKED": 2, "IN USE": 2,
     "INOPERATIVE": 3, "OUTOFORDER": 3, "OUT_OF_ORDER": 3, "FAULTED": 3,
     "UNAVAILABLE": 3, "CLOSED": 3, "PLANNED": 3, "REMOVED": 3,
 }
