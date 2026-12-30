@@ -2,31 +2,29 @@ import re
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     b = p.chromium.launch()
-    pg = b.new_page(viewport={"width": 1300, "height": 900})
-    calls = []
+    ctx = b.new_context(viewport={"width": 1300, "height": 900}, geolocation={"latitude": 47.68, "longitude": 17.63}, permissions=["geolocation"],
+                        user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", locale="hu-HU")
+    pg = ctx.new_page()
+    reqs = []
+    pg.on("request", lambda r: reqs.append((r.resource_type, r.method, r.url)))
+    pg.on("console", lambda m: print("CONSOLE", m.type, m.text[:300]))
+    resp = {}
     def on_resp(r):
-        if r.request.resource_type in ("xhr", "fetch") and not any(x in r.url for x in ["mapbox", "sentry", "google", "analytics"]):
-            try: body = r.body()
-            except Exception: body = b""
-            calls.append((r.status, r.request.method, r.url, len(body), body[:900].decode("utf-8", "replace"), (r.request.post_data or "")[:400], r.headers.get("content-type", "")))
+        if r.request.resource_type in ("xhr", "fetch", "websocket", "other"):
+            try: resp[r.url] = (r.status, r.body()[:1500].decode("utf-8", "replace"))
+            except Exception: pass
     pg.on("response", on_resp)
+    pg.on("websocket", lambda ws: print("WS", ws.url))
     try:
         pg.goto("https://elmob.hu/otpr", timeout=90000, wait_until="domcontentloaded")
     except Exception as e:
         print("ERR", e)
-    pg.wait_for_timeout(25000)
-    try:
-        pg.mouse.move(650, 450); pg.mouse.wheel(0, -500); pg.wait_for_timeout(8000)
-    except Exception as e:
-        print("ERR2", e)
-    for c in calls:
-        print("CALL", c[0], c[1], c[2][:300], c[3], "B", c[6], "POST:", c[5], "::", c[4].replace("\n", " ")[:900])
-    found = set()
-    for u in set(re.findall(r'https://elmob\.hu/[^"\']+\.js', " ".join(c[2] for c in calls) + pg.content())) | {s for s in re.findall(r'src="(/[^"]+\.js)"', pg.content())}:
-        full = u if u.startswith("http") else "https://elmob.hu" + u
-        try:
-            js = pg.request.get(full).text()
-            for m in re.findall(r'["\'`]((?:/otpr)?/api/[A-Za-z0-9_\-/{}$.:]+)', js): found.add(m)
-        except Exception as e:
-            pass
-    print("ENDPOINTS", sorted(found))
+    pg.wait_for_timeout(30000)
+    print("TEXT", pg.inner_text("body")[:1500].replace("\n", " | "))
+    for t, m, u in reqs:
+        if t in ("script", "stylesheet", "font", "image") or "mapbox" in u: continue
+        print("REQ", t, m, u[:300])
+    for u, (st, body) in resp.items():
+        if "mapbox" in u: continue
+        print("RESP", st, u[:300], "::", body.replace("\n", " ")[:1200])
+    pg.screenshot(path="shot.png")
