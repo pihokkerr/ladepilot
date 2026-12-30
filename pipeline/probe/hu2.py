@@ -5,7 +5,7 @@ with sync_playwright() as p:
     pg = b.new_page(viewport={"width": 1300, "height": 900})
     calls = []
     def on_resp(r):
-        if "elmob.hu" in r.url and r.request.resource_type in ("xhr", "fetch", "other", "document"):
+        if r.request.resource_type in ("xhr", "fetch") and not any(x in r.url for x in ["mapbox", "sentry", "google", "analytics"]):
             try: body = r.body()
             except Exception: body = b""
             calls.append((r.status, r.request.method, r.url, len(body), body[:900].decode("utf-8", "replace"), (r.request.post_data or "")[:400], r.headers.get("content-type", "")))
