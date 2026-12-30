@@ -303,8 +303,8 @@ def build_de_tesla(doc):
 HU_URL = "https://olcsontoltok.hu/api/chargers/map-catalog"
 
 
-def fetch_hu():
-    req = urllib.request.Request(HU_URL, headers={"User-Agent": "Ladepilot/1.0 (personal, non-commercial)",
+def fetch_hu(url=HU_URL):
+    req = urllib.request.Request(url, headers={"User-Agent": "Ladepilot/1.0 (personal, non-commercial)",
                                                   "Accept": "application/json", "Accept-Encoding": "gzip"})
     for attempt in range(4):
         try:
@@ -329,7 +329,13 @@ def _epoch(iso):
     return int(dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
 
 
-def build_hu(doc):
+def build_hu(doc, delta=None):
+    """doc = map-catalog (static data + schedules for some chargers),
+    delta = map-catalog/delta (current price + live status of every connector)."""
+    live = {}
+    for ch in (delta or {}).get("changes") or []:
+        if ch.get("id") is not None:
+            live[ch["id"]] = ch
     eur_per_huf = (doc.get("ratesFromHuf") or {}).get("EUR") or (1 / 400)
     ops, op_index, sites = [], {}, []
     for c in doc.get("chargers") or []:
@@ -348,11 +354,22 @@ def build_hu(doc):
         first = sched[0] if sched else {}
         conn_prices = [x.get("amount") for x in (first.get("connectors") or [])]
         status = 3 if first.get("open") is False else 0
+        lv = live.get(c.get("id")) or {}
+        lv_conns = lv.get("connectors") or []
+        if lv.get("openNow") is False or str(lv.get("status") or "").lower() in ("inoperative", "outoforder", "out_of_order", "faulted"):
+            status = 3
         points = []
         for i, cn in enumerate(c.get("connectors") or []):
             huf = conn_prices[i] if i < len(conn_prices) else first.get("price")
+            lc = lv_conns[i] if i < len(lv_conns) else {}
+            if huf is None:
+                cur = lc.get("priceCurrency") or lv.get("currency") or "HUF"
+                p = lc.get("pricePerKwh") if lc.get("pricePerKwh") is not None else lv.get("listedPrice")
+                if p is not None and cur == "HUF":
+                    huf = p
+            st = status if status == 3 else STATUS_CODES.get(str(lc.get("status") or "").upper(), status)
             plugs = plug_code([{"CCS Type 2": "T_2_COMBO", "Type 2": "T_2", "CHAdeMO": "CHADEMO"}.get(cn.get("type"), cn.get("type"))])
-            points.append([round(cn.get("powerKw") or 0), plugs, r2(huf * eur_per_huf) if huf is not None else None, None, status])
+            points.append([round(cn.get("powerKw") or 0), plugs, r2(huf * eur_per_huf) if huf is not None and huf > 0 else None, None, st])
         if not points:
             continue
         fees = {k: v for k, v in (c.get("extraFees") or {}).items() if v is not None}
@@ -427,7 +444,15 @@ def main():
         except UpstreamDown as e:
             print(f"::warning::OTPR (olcsontoltok.hu) nem elérhető, a korábbi adat marad: {e}", file=sys.stderr)
             sys.exit(0)
-        ops, sites = build_hu(doc)
+        delta = None
+        if not args.input:
+            try:
+                delta = fetch_hu(HU_URL + "/delta")
+            except Exception as e:   # prices of chargers without a schedule + live status; optional
+                print(f"::warning::OTPR delta nem elérhető: {e}", file=sys.stderr)
+        ops, sites = build_hu(doc, delta)
+        n_priced = sum(1 for x in sites if any(p[2] is not None for p in x[7]))
+        print(f"  HU sites with price: {n_priced}/{len(sites)}", file=sys.stderr)
         if len(sites) < 500:
             sys.exit(f"Only {len(sites)} HU sites parsed – refusing to overwrite good data")
         write(args.out, ops, sites, "OTPR – Országos TöltőPont Regiszter (ELMOB), olcsontoltok.hu")
