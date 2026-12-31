@@ -1,9 +1,0 @@
-name: Probe
-on: workflow_dispatch
-jobs:
-  probe:
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          curl -s -A "Mozilla/5.0 Ladepilot-probe" -w "\nHTTP %{http_code} %{size_download}\n" https://ladepilot.pages.dev/api/live/hu | tail -c 300
-          curl -s -A "Mozilla/5.0 Ladepilot-probe" https://ladepilot.pages.dev/api/live/hu | python3 -c "import json,sys,collections; d=json.load(sys.stdin); print('GEN',d['gen'],len(d['s'])); print(collections.Counter(x for v in d['s'].values() for x in v))"
