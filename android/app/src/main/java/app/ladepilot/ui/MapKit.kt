@@ -99,6 +99,7 @@ internal class MapHolder(private val ctx: Context, private val onTap: (Site) -> 
                 .build()
             m.addOnCameraIdleListener { refresh() }
             m.addOnMapClickListener { ll -> handleClick(ll) }
+            m.addOnMapLongClickListener { ll -> onLongPress?.invoke(ll.latitude, ll.longitude); onLongPress != null }
             loadStyle(wantedStyle)
         }
     }
@@ -187,6 +188,9 @@ internal class MapHolder(private val ctx: Context, private val onTap: (Site) -> 
         refresh()
         if (p != null && changed) fitRoute()
     }
+
+    /** long press on the map: pick a point (e.g. an address the geocoder only knows to street level) */
+    var onLongPress: ((Double, Double) -> Unit)? = null
 
     /** called with the index of a tapped alternative route */
     var onAlt: ((Int) -> Unit)? = null

@@ -197,6 +197,7 @@ private fun App() {
     var tab by rememberSaveable { mutableIntStateOf(3) }
     var profile by remember { mutableStateOf(ProfileStore.load(ctx)) }
     val shared by ShareIn.text.collectAsState()
+    SideEffect { replanRef.value = { replan() } }
     LaunchedEffect(shared) { if (shared != null) tab = 3 }
     val onProfile: (Profile) -> Unit = { p -> profile = p; ProfileStore.save(ctx, p) }
     Scaffold(
@@ -508,7 +509,15 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
         holder.refresh()
     }
     LaunchedEffect(plan) { holder.setPlan(plan) }
+    var pressed by remember { mutableStateOf<Place?>(null) }
     SideEffect {
+        holder.onLongPress = { lat, lon ->
+            pressed = Place("Kijelölt pont", lat, lon)
+            scope.launch {
+                val n = RoutePlanner.reverse(lat, lon)
+                pressed?.let { if (it.lat == lat && it.lon == lon) pressed = it.copy(name = n) }
+            }
+        }
         holder.onAlt = { i ->
             RouteUi.routeIndex.value = i
             RouteUi.fixed.value = emptyList(); RouteUi.excluded.value = emptySet()
@@ -800,6 +809,35 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
             )
         }
     }
+    pressed?.let { pt ->
+        AlertDialog(
+            onDismissRequest = { pressed = null },
+            containerColor = Card1,
+            title = { Text(pt.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = { Text(String.format(Locale.US, "%.5f, %.5f", pt.lat, pt.lon), color = Muted) },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        val p = RouteUi.points()
+                        RouteUi.setPoints(if (RouteUi.dest.value == null) p + pt else p.dropLast(1) + pt)
+                        PlacesStore.addRecent(ctx, pt); pressed = null; replanRef.value?.invoke() ?: run { }
+                    }) { Text("Úti cél ide") }
+                    if (RouteUi.dest.value != null) TextButton(onClick = {
+                        val p = RouteUi.points()
+                        RouteUi.setPoints(p.dropLast(1) + pt + p.last())
+                        PlacesStore.addRecent(ctx, pt); pressed = null; replanRef.value?.invoke()
+                    }) { Text("Köztes cél ide") }
+                    TextButton(onClick = {
+                        val p = RouteUi.points()
+                        RouteUi.setPoints(listOf(pt) + p.drop(1))
+                        PlacesStore.addRecent(ctx, pt); pressed = null; replanRef.value?.invoke()
+                    }) { Text("Indulás innen") }
+                    TextButton(onClick = { PlacesStore.toggleFavorite(ctx, pt); pressed = null }) { Text("Kedvencekhez") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { pressed = null }) { Text("Mégse") } },
+        )
+    }
     if (opsDialog) OperatorDialog(profile.excludedOps, onDismiss = { opsDialog = false }) { set ->
         onProfile(profile.copy(excludedOps = set)); opsDialog = false
         if (RouteUi.dest.value != null) replan()
@@ -1018,6 +1056,14 @@ private fun EndpointSearch(which: Int, onClose: () -> Unit, onPick: (Place?) -> 
                 }
             }
             if (query.isNotBlank()) items(results) { p -> PlaceRow(p, null) }
+            // house number asked for but not found: OpenStreetMap has no numbers on that street
+            val num = Regex("""\b(\d{1,4}[a-zA-Z]?)\b""").findAll(query).map { it.value }
+                .filterNot { it.length == 4 && query.contains(Regex("""\b$it\s+\p{L}""")) }.toList()
+            if (query.isNotBlank() && results.isNotEmpty() && num.isNotEmpty() && results.none { r -> num.any { r.name.contains(Regex("""\b$it\b""")) } }) item {
+                Text("A házszámot a térképadatbázis (OpenStreetMap) ennél az utcánál nem ismeri, ezért csak az utcát találja meg. " +
+                    "Pontos célhoz zárd be a keresőt, és nyomd hosszan a térképen a házat → „Úti cél ide”.",
+                    color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            }
         }
     }
 }
