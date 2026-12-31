@@ -197,7 +197,6 @@ private fun App() {
     var tab by rememberSaveable { mutableIntStateOf(3) }
     var profile by remember { mutableStateOf(ProfileStore.load(ctx)) }
     val shared by ShareIn.text.collectAsState()
-    SideEffect { replanRef.value = { replan() } }
     LaunchedEffect(shared) { if (shared != null) tab = 3 }
     val onProfile: (Profile) -> Unit = { p -> profile = p; ProfileStore.save(ctx, p) }
     Scaffold(
@@ -552,6 +551,7 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
         }
     }
 
+    SideEffect { replanRef.value = { replan() } }
     LaunchedEffect(shared) {
         val t = shared ?: return@LaunchedEffect
         ShareIn.text.value = null
