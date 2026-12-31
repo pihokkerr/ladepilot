@@ -43,6 +43,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Delete
@@ -119,6 +121,7 @@ import app.ladepilot.data.Site
 import app.ladepilot.data.Tariff
 import app.ladepilot.data.Tariffs
 import app.ladepilot.data.Countries
+import app.ladepilot.data.PlacesStore
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -419,7 +422,7 @@ private fun SiteDialog(site: Site, profile: Profile, onAddStop: (() -> Unit)? = 
                 }
                 Text(
                     when (site.src) {
-                        "HU" -> "Forrás: OTPR (ELMOB). Élő foglaltság nélkül."
+                        "HU" -> "Forrás: OTPR (ELMOB), élő adat."
                         "IT" -> "Forrás: Piattaforma Unica Nazionale (MASE). Ár csak ott, ahol a szolgáltató megadta."
                         "DE" -> if (site.id.startsWith("DE-BNA-")) "Helyszín: Bundesnetzagentur Ladesäulenregister. Ár: a szolgáltató listaára." else "Forrás: Mobilithek (AFIR, CC0). Foglaltság: ha a szolgáltató küldi."
                         "AT" -> "Forrás: E-Control ladestellen.at, élő adat."
@@ -434,16 +437,20 @@ private fun SiteDialog(site: Site, profile: Profile, onAddStop: (() -> Unit)? = 
 
 // ================================================================== map + route planner (one screen)
 private object RouteUi {
-    /** null = own location */
+    /** start; an own-location placeholder (see [newOwn]) or a place – null only before first use */
     val origin = MutableStateFlow<Place?>(null)
     val dest = MutableStateFlow<Place?>(null)
     val fixed = MutableStateFlow<List<String>>(emptyList())
     val excluded = MutableStateFlow<Set<String>>(emptySet())
     /** intermediate destinations, in the order the user arranged them */
     val vias = MutableStateFlow<List<Place>>(emptyList())
+    /** chosen route variant (0 = router's best) */
+    val routeIndex = MutableStateFlow(0)
 
     /** "my location" placeholder that can sit anywhere in the list (resolved when planning) */
     val OWN = Place("Saját hely", Double.NaN, Double.NaN)
+    /** a separate placeholder object, so two "Saját hely" rows (start and end) stay independent */
+    fun newOwn() = Place("Saját hely", Double.NaN, Double.NaN)
     fun isOwn(p: Place?) = p == null || p.lat.isNaN()
 
     /** start, vias, destination as one list (destination only if set) */
@@ -451,14 +458,18 @@ private object RouteUi {
 
     fun setPoints(list: List<Place>) {
         if (list.isEmpty()) return
-        origin.value = list.first().takeUnless { isOwn(it) }
-        if (list.size >= 2) {
-            dest.value = list.last()
-            vias.value = list.subList(1, list.size - 1)
+        // every row must be its own object (two own-location rows would otherwise move together)
+        val seen = ArrayList<Place>()
+        val l = list.map { p -> (if (seen.any { it === p }) p.copy() else p).also { seen += it } }
+        origin.value = l.first()
+        if (l.size >= 2) {
+            dest.value = l.last()
+            vias.value = l.subList(1, l.size - 1)
         } else {
             dest.value = null; vias.value = emptyList()
         }
         fixed.value = emptyList(); excluded.value = emptySet()
+        routeIndex.value = 0
     }
 }
 
@@ -483,6 +494,7 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
     var detail by remember { mutableStateOf<Site?>(null) }
     var editing by remember { mutableStateOf<Int?>(null) }   // 0 = origin, 1 = destination, 2 = new via, 10+i = via i
     val holder = remember { MapHolder(ctx) { s -> detail = s } }
+    val replanRef = remember { mutableStateOf<(() -> Unit)?>(null) }
     val near by holder.visible.collectAsState()
 
     DisposableEffect(Unit) {
@@ -496,12 +508,20 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
         holder.refresh()
     }
     LaunchedEffect(plan) { holder.setPlan(plan) }
+    SideEffect {
+        holder.onAlt = { i ->
+            RouteUi.routeIndex.value = i
+            RouteUi.fixed.value = emptyList(); RouteUi.excluded.value = emptySet()
+            replanRef.value?.invoke()
+        }
+    }
     val shared by ShareIn.text.collectAsState()
 
     fun resolve(p: Place?): Place? =
         if (RouteUi.isOwn(p)) LocationHelper.last(ctx)?.let { Place("Saját hely", it.latitude, it.longitude) } else p
 
     fun replan(optimize: String = prof.optimize) {
+        replanRef.value = { replan() }
         if (RouteUi.dest.value == null) return
         val d = resolve(RouteUi.dest.value)
         val o = resolve(RouteUi.origin.value)
@@ -514,6 +534,7 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
                     o, d, prof, DataRepo.sites, soc.roundToInt(),
                     fixedStopIds = RouteUi.fixed.value, excludedIds = RouteUi.excluded.value, optimize = optimize,
                     vias = vs.filterNotNull(),
+                    routeIndex = RouteUi.routeIndex.value,
                 )
             } catch (e: Exception) {
                 error = "Útvonaltervezési hiba: ${e.message}"
@@ -588,7 +609,13 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
                         }
                     }
                 } else {
-                    item { PlanSummary(p) }
+                    item {
+                        PlanSummary(p) { i ->
+                            RouteUi.routeIndex.value = i
+                            RouteUi.fixed.value = emptyList(); RouteUi.excluded.value = emptySet()
+                            replan()
+                        }
+                    }
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             NavAppButton("com.google.android.apps.maps", "Google Maps", Modifier.weight(1f)) {
@@ -684,7 +711,7 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
                     Column(Modifier.padding(vertical = 4.dp)) {
                         if (dest == null) {
                             EndpointRow(Color.White, origin?.name ?: "Saját hely", false,
-                                onClear = if (origin != null) ({ RouteUi.origin.value = null }) else null,
+                                onClear = if (!RouteUi.isOwn(origin)) ({ RouteUi.origin.value = null }) else null,
                             ) { editing = 100 }
                             HorizontalDivider(Modifier.padding(start = 44.dp), color = Color(0x22FFFFFF))
                             EndpointRow(Bad, "Hová mész?", true) { editing = 1 }
@@ -695,7 +722,7 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
                                 onRemove = { i ->
                                     val pts = RouteUi.points()
                                     when {
-                                        i == 0 -> RouteUi.setPoints(listOf(RouteUi.OWN) + pts.drop(1))
+                                        i == 0 -> RouteUi.setPoints(listOf(RouteUi.newOwn()) + pts.drop(1))
                                         pts.size <= 2 -> {   // removing the destination of a simple route
                                             RouteUi.setPoints(pts.take(1)); PlanStore.plan.value = null
                                             LocationHelper.last(ctx)?.let { holder.flyTo(it.latitude, it.longitude, 12.0) }
@@ -757,7 +784,8 @@ private fun MapRouteTab(profile: Profile, onProfile: (Profile) -> Unit) {
                 onClose = { editing = null },
                 onPick = { place ->
                     val e = editing ?: 0
-                    val pt = place ?: RouteUi.OWN
+                    val pt = place ?: RouteUi.newOwn()
+                    if (place != null) PlacesStore.addRecent(ctx, place)
                     when {
                         e == 1 -> RouteUi.setPoints(RouteUi.points() + pt)                       // set destination
                         e == 2 -> RouteUi.points().let { p -> RouteUi.setPoints(p.dropLast(1) + pt + p.last()) }   // add via
@@ -804,8 +832,8 @@ private fun PointRows(points: List<Place>, onEdit: (Int) -> Unit, onRemove: (Int
     Box {
         Column {
             points.forEachIndexed { i, v ->
-                key(v.name, v.lat, v.lon) {
-                    val isDragged = dragged == v
+                key(System.identityHashCode(v)) {
+                    val isDragged = dragged === v
                     val dot = when (i) { 0 -> Color.White; points.lastIndex -> Bad; else -> Color(0xFFFFD60A) }
                     Row(
                         Modifier.fillMaxWidth().height(48.dp)
@@ -826,7 +854,8 @@ private fun PointRows(points: List<Place>, onEdit: (Int) -> Unit, onRemove: (Int
                                             change.consume()
                                             offset += amount.y
                                             val list = RouteUi.points()
-                                            val cur = list.indexOf(dragged ?: return@detectDragGestures)
+                                            val d = dragged ?: return@detectDragGestures
+                                            val cur = list.indexOfFirst { it === d }
                                             if (cur < 0) return@detectDragGestures
                                             val target = when {
                                                 offset > rowH / 2 && cur < list.lastIndex -> cur + 1
@@ -957,13 +986,38 @@ private fun EndpointSearch(which: Int, onClose: () -> Unit, onPick: (Place?) -> 
         }
         if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         msg?.let { Text(it, color = Muted) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(results) { p ->
-                Card(colors = CardDefaults.cardColors(containerColor = Card1), shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { onPick(p) }) {
-                    Text(p.name, modifier = Modifier.padding(14.dp))
+        LaunchedEffect(Unit) { PlacesStore.load(ctx) }
+        val favs by PlacesStore.favorites.collectAsState()
+        val recents by PlacesStore.recent.collectAsState()
+        @Composable
+        fun PlaceRow(p: Place, icon: androidx.compose.ui.graphics.vector.ImageVector?, onRemove: (() -> Unit)? = null) {
+            val fav = favs.any { Math.abs(it.lat - p.lat) < 0.0005 && Math.abs(it.lon - p.lon) < 0.0005 }
+            Card(colors = CardDefaults.cardColors(containerColor = Card1), shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().clickable { onPick(p) }) {
+                Row(Modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (icon != null) { Icon(icon, null, tint = Muted, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp)) }
+                    Text(p.name, modifier = Modifier.weight(1f).padding(vertical = 14.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { PlacesStore.toggleFavorite(ctx, p) }) {
+                        Icon(if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (fav) "Kedvenc törlése" else "Kedvencekhez",
+                            tint = if (fav) Color(0xFFFF6B81) else Muted)
+                    }
+                    if (onRemove != null) IconButton(onClick = onRemove) { Icon(Icons.Filled.Close, "Törlés az előzményekből", tint = Muted) }
                 }
             }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (query.isBlank() || results.isEmpty()) {
+                if (favs.isNotEmpty()) {
+                    item { Text("KEDVENCEK", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    items(favs, key = { "f" + it.lat + it.lon }) { p -> PlaceRow(p, Icons.Filled.Favorite) }
+                }
+                val rec = recents.filterNot { r -> favs.any { Math.abs(it.lat - r.lat) < 0.0005 && Math.abs(it.lon - r.lon) < 0.0005 } }
+                if (rec.isNotEmpty()) {
+                    item { Text("LEGUTÓBBI", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    items(rec, key = { "r" + it.lat + it.lon }) { p -> PlaceRow(p, Icons.Filled.Refresh) { PlacesStore.removeRecent(ctx, p) } }
+                }
+            }
+            if (query.isNotBlank()) items(results) { p -> PlaceRow(p, null) }
         }
     }
 }
@@ -987,10 +1041,21 @@ private fun fmtDuration(sec: Double): String {
 }
 
 @Composable
-private fun PlanSummary(p: Plan) {
+private fun PlanSummary(p: Plan, onRoute: (Int) -> Unit = {}) {
     Card(colors = CardDefaults.cardColors(containerColor = Card1), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("→ ${p.dest.name}", fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (p.alternatives.size > 1) {
+                val fastest = p.alternatives.indices.minByOrNull { p.alternatives[it].sec }
+                Text("ÚTVONALAK (a térképen a szürkére koppintva is választhatsz)", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    p.alternatives.forEachIndexed { i, a ->
+                        FilterChip(selected = i == p.routeIndex, onClick = { if (i != p.routeIndex) onRoute(i) }, label = {
+                            Text(fmtDuration(a.sec) + " · ${a.km.roundToInt()} km" + if (i == fastest) " ⚡" else "")
+                        })
+                    }
+                }
+            }
             val total = (p.arrivalMillis - p.startMillis) / 1000.0
             val driving = total - p.chargeMinutes * 60 - p.stops.size * 300
             Text("${p.distanceKm.roundToInt()} km · vezetés ${fmtDuration(driving)} (kitérőkkel)", color = Muted, fontSize = 13.sp)

@@ -132,7 +132,11 @@ internal class MapHolder(private val ctx: Context, private val onTap: (Site) -> 
     }
 
     private fun setupLayers(st: Style) {
-        for (id in listOf("route", "dots", "pins", "stops", "ends")) st.addSource(GeoJsonSource(id))
+        for (id in listOf("alts", "route", "dots", "pins", "stops", "ends")) st.addSource(GeoJsonSource(id))
+        // other route variants: grey, tap to choose
+        st.addLayer(LineLayer("alt-line", "alts").withProperties(
+            PropertyFactory.lineColor("#8E9199"), PropertyFactory.lineWidth(5f), PropertyFactory.lineOpacity(0.75f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
         st.addLayer(LineLayer("route-casing", "route").withProperties(
             PropertyFactory.lineColor("#0A1A44"), PropertyFactory.lineWidth(9f),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
@@ -168,7 +172,8 @@ internal class MapHolder(private val ctx: Context, private val onTap: (Site) -> 
         val m = map ?: return
         val r = plan?.route ?: return
         if (r.size < 2) return
-        val b = LatLngBounds.Builder().includes(r.map { LatLng(it[0], it[1]) }).build()
+        val all = r + (plan?.alternatives?.flatMap { it.poly } ?: emptyList())
+        val b = LatLngBounds.Builder().includes(all.map { LatLng(it[0], it[1]) }).build()
         val pad = (40 * density).toInt()
         m.animateCamera(CameraUpdateFactory.newLatLngBounds(b, pad, (150 * density).toInt(), pad, (110 * density).toInt()), 800)
     }
@@ -183,7 +188,18 @@ internal class MapHolder(private val ctx: Context, private val onTap: (Site) -> 
         if (p != null && changed) fitRoute()
     }
 
+    /** called with the index of a tapped alternative route */
+    var onAlt: ((Int) -> Unit)? = null
+
     private fun updateRoute() {
+        style?.getSourceAs<GeoJsonSource>("alts")?.let { a ->
+            val p = plan
+            val feats = p?.alternatives?.mapIndexedNotNull { i, alt ->
+                if (i == p.routeIndex || alt.poly.size < 2) null
+                else Feature.fromGeometry(LineString.fromLngLats(alt.poly.map { Point.fromLngLat(it[1], it[0]) })).apply { addNumberProperty("i", i) }
+            } ?: emptyList()
+            a.setGeoJson(FeatureCollection.fromFeatures(feats))
+        }
         val src = style?.getSourceAs<GeoJsonSource>("route") ?: return
         val r = plan?.route
         if (r != null && r.size > 1) src.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(r.map { Point.fromLngLat(it[1], it[0]) })))
@@ -213,8 +229,12 @@ internal class MapHolder(private val ctx: Context, private val onTap: (Site) -> 
         val p = m.projection.toScreenLocation(ll)
         val t = 14 * density
         val hits = m.queryRenderedFeatures(RectF(p.x - t, p.y - t, p.x + t, p.y + t), "stops", "pins", "dots")
-        val id = hits.firstOrNull()?.getStringProperty("id") ?: return false
-        DataRepo.site(id)?.let(onTap)
+        val id = hits.firstOrNull()?.getStringProperty("id")
+        if (id != null) { DataRepo.site(id)?.let(onTap); return true }
+        val tt = 20 * density
+        val alt = m.queryRenderedFeatures(RectF(p.x - tt, p.y - tt, p.x + tt, p.y + tt), "alt-line").firstOrNull()
+        val i = alt?.getNumberProperty("i")?.toInt() ?: return false
+        onAlt?.invoke(i)
         return true
     }
 

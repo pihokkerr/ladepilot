@@ -69,6 +69,10 @@ data class Plan(
     val viaKm: List<Double> = emptyList(),
     /** average consumption over this route, kWh/100 km */
     val avgKwh100: Double = 0.0,
+    /** route variants from the router (only without intermediate destinations) */
+    val alternatives: List<RouteAlt> = emptyList(),
+    /** which of [alternatives] this plan uses */
+    val routeIndex: Int = 0,
 ) {
     val totalCost: Double get() = stops.sumOf { it.cost }
 
@@ -79,6 +83,9 @@ data class Plan(
             .sortedBy { it.first }.map { it.second }
     val chargeMinutes: Double get() = stops.sumOf { it.minutes }
 }
+
+/** One route variant: length, driving time and simplified geometry for drawing. */
+class RouteAlt(val km: Double, val sec: Double, val poly: List<DoubleArray>)
 
 internal class StopOption(val stop: ChargeStop, val lostMin: Double, val extraStop: Boolean)
 
@@ -94,7 +101,7 @@ object RoutePlanner {
     private class RP(val lat: Double, val lon: Double, val km: Double, val sec: Double)
     private class RouteData(val km: Double, val sec: Double, val poly: List<DoubleArray>, val legKm: List<Double>,
                             val segM: List<Double>, val segS: List<Double>)
-    @Volatile private var routeCache: Pair<String, RouteData>? = null
+    @Volatile private var routeCache: Pair<String, List<RouteData>>? = null
 
     /**
      * Best order for intermediate stops (start and destination fixed), using the OSRM trip service.
@@ -293,27 +300,36 @@ object RoutePlanner {
         optimize: String = "price",
         vias: List<Place> = emptyList(),
         startMillis: Long = System.currentTimeMillis(),
+        routeIndex: Int = 0,
     ): Plan = withContext(Dispatchers.Default) {
         // ---- 1. route (cached: changing stops or battery does not need a new route)
         val all = listOf(origin) + vias + listOf(dest)
         val key = all.joinToString(";") { "${it.lat},${it.lon}" }
-        val rd = routeCache?.takeIf { it.first == key }?.second ?: run {
+        val routes = routeCache?.takeIf { it.first == key }?.second ?: run {
+            // alternatives only work for plain A → B routes in OSRM
+            val alt = if (vias.isEmpty()) "&alternatives=3" else ""
             val url = "https://router.project-osrm.org/route/v1/driving/" +
-                all.joinToString(";") { "${it.lon},${it.lat}" } + "?overview=full&geometries=polyline6&annotations=distance,duration"
+                all.joinToString(";") { "${it.lon},${it.lat}" } + "?overview=full&geometries=polyline6&annotations=distance,duration$alt"
             val body = withContext(Dispatchers.IO) { Http.get(url) }
-            val route = JSONObject(body).getJSONArray("routes").getJSONObject(0)
-            val legs = route.optJSONArray("legs")
-            val legKm = if (legs == null) emptyList() else (0 until legs.length()).map { legs.getJSONObject(it).getDouble("distance") / 1000.0 }
-            val segM = ArrayList<Double>(); val segS = ArrayList<Double>()
-            if (legs != null) for (i in 0 until legs.length()) {
-                val an = legs.getJSONObject(i).optJSONObject("annotation") ?: continue
-                val dA = an.optJSONArray("distance"); val tA = an.optJSONArray("duration")
-                if (dA == null || tA == null) continue
-                for (j in 0 until dA.length()) { segM += dA.getDouble(j); segS += tA.optDouble(j, 0.0) }
-            }
-            RouteData(route.getDouble("distance") / 1000.0, route.getDouble("duration"),
-                Geo.decodePolyline(route.getString("geometry"), 6), legKm, segM, segS).also { routeCache = key to it }
+            val arr = JSONObject(body).getJSONArray("routes")
+            (0 until arr.length()).map { ri ->
+                val route = arr.getJSONObject(ri)
+                val legs = route.optJSONArray("legs")
+                val legKm = if (legs == null) emptyList() else (0 until legs.length()).map { legs.getJSONObject(it).getDouble("distance") / 1000.0 }
+                val segM = ArrayList<Double>(); val segS = ArrayList<Double>()
+                if (legs != null) for (i in 0 until legs.length()) {
+                    val an = legs.getJSONObject(i).optJSONObject("annotation") ?: continue
+                    val dA = an.optJSONArray("distance"); val tA = an.optJSONArray("duration")
+                    if (dA == null || tA == null) continue
+                    for (j in 0 until dA.length()) { segM += dA.getDouble(j); segS += tA.optDouble(j, 0.0) }
+                }
+                RouteData(route.getDouble("distance") / 1000.0, route.getDouble("duration"),
+                    Geo.decodePolyline(route.getString("geometry"), 6), legKm, segM, segS)
+            }.also { routeCache = key to it }
         }
+        val rIdx = routeIndex.coerceIn(0, routes.lastIndex)
+        val rd = routes[rIdx]
+        val alternatives = if (routes.size > 1) routes.map { RouteAlt(it.km, it.sec, simplify(it.poly)) } else emptyList()
         val totalKm = rd.km
         val totalSec = rd.sec
         val poly = rd.poly
@@ -507,6 +523,7 @@ object RoutePlanner {
             startMillis + ((totalSec + delaySec) * 1000).toLong(), feasible, note, views,
             fixedStopIds, excludedIds, optimize, simplify(poly), vias, viaKm,
             avgKwh100 = energyAt(totalKm) / totalKm.coerceAtLeast(0.001) * 100,
+            alternatives = alternatives, routeIndex = rIdx,
         )
     }
 }
