@@ -29,6 +29,10 @@ DETAIL_MAX_AGE = 12 * 3600
 SKIP_STATUS = {"REMOVED", "PLANNED"}
 
 
+class UpstreamDown(Exception):
+    """PUN answered with server errors several times – keep the data of the last good run."""
+
+
 class Pun:
     def __init__(self):
         ci = boto3.client("cognito-identity", region_name=REGION)
@@ -47,8 +51,11 @@ class Pun:
             r = self.http.post(API + path, data=data, headers=dict(req.headers), timeout=180)
             if r.status_code == 200:
                 return r.json()
-            time.sleep(3 * (attempt + 1))
-        r.raise_for_status()
+            if r.status_code < 500 and r.status_code != 429:
+                r.raise_for_status()                    # our problem – fail loudly
+            print(f"  {path}: HTTP {r.status_code}, attempt {attempt + 1}", file=sys.stderr)
+            time.sleep(30 * (attempt + 1))
+        raise UpstreamDown(f"{path}: HTTP {r.status_code}")
 
 
 def fetch_status(pun):
@@ -138,9 +145,13 @@ def main():
     dpath = os.path.join(args.cache, "it_details.json")
     cached = json.load(open(dpath)) if os.path.exists(dpath) else {"fetched": 0, "det": {}}
 
-    pun = Pun()
     t0 = time.time()
-    status = fetch_status(pun)
+    try:
+        pun = Pun()
+        status = fetch_status(pun)
+    except (UpstreamDown, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        print(f"::warning::A PUN szerver nem elérhető, a korábbi adat marad: {e}", file=sys.stderr)
+        sys.exit(0)
     print(f"  status: {len(status)} EVSEs ({time.time() - t0:.0f}s)", file=sys.stderr)
     det = cached["det"]
     missing = [e for e in status if e not in det]
