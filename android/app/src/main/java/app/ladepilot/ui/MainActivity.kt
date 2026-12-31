@@ -420,6 +420,13 @@ private fun SiteDialog(site: Site, profile: Profile, onAddStop: (() -> Unit)? = 
                             color = if (pts.any { it.status == 1 }) Good else Warn)
                     }
                 }
+                DataRepo.statusTime(site.src)?.let { t ->
+                    if (site.points.any { it.status != 0 }) {
+                        val ageMin = (System.currentTimeMillis() - t) / 60000
+                        Text("Foglaltság: ${Pricing.hhmm(t)}-kori adat" + if (ageMin > 60) " – régi, a valóság eltérhet" else "",
+                            color = if (ageMin > 60) Warn else Muted, fontSize = 12.sp)
+                    }
+                }
                 Text(
                     when (site.src) {
                         "HU" -> "Forrás: OTPR (ELMOB), élő adat."

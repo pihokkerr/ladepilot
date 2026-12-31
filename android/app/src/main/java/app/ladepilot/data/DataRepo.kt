@@ -42,6 +42,11 @@ object DataRepo {
     @Volatile var lastError: String? = null; private set
     @Volatile var generated: Map<String, String?> = emptyMap(); private set
     @Volatile private var lastNetwork = 0L
+    /** when the live status of a country was last fetched (ms), for countries with an on-demand live feed */
+    @Volatile var liveAt: Map<String, Long> = emptyMap(); private set
+    @Volatile private var lastLive = 0L
+    @Volatile private var liveHu: Map<String, IntArray> = emptyMap()
+    private const val LIVE_EVERY_MS = 90_000L
     private var byId: Map<String, Site> = emptyMap()
 
     /** Increments whenever data changes – observed by Compose. */
@@ -57,6 +62,40 @@ object DataRepo {
         scope.launch {
             if (sites.isEmpty()) loadFromDisk(app)
             if (System.currentTimeMillis() - lastNetwork > MAX_AGE_MS) refresh(app)
+            refreshLive(app)
+        }
+    }
+
+    /** Time the connector status of [country] is from (ms since epoch), or null. */
+    fun statusTime(country: String): Long? = liveAt[country] ?: generated[country]?.let {
+        try { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() } catch (e: Exception) { null }
+    }
+
+    /** Hungary: fresh connector status straight from OTPR via /api/live/hu (the full file is only rebuilt every few hours). */
+    private suspend fun refreshLive(ctx: Context, force: Boolean = false) {
+        if ("HU" !in ProfileStore.load(ctx).countries) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastLive < LIVE_EVERY_MS) return
+        lastLive = now
+        try {
+            val base = ProfileStore.load(ctx).baseUrl.trimEnd('/')
+            val body = withContext(Dispatchers.IO) { Http.get("$base/api/live/hu") }
+            val s = org.json.JSONObject(body).getJSONObject("s")
+            val m = HashMap<String, IntArray>(s.length() * 2)
+            for (k in s.keys()) { val a = s.getJSONArray(k); m[k] = IntArray(a.length()) { a.getInt(it) } }
+            liveHu = m
+            applyLive()
+            liveAt = liveAt + ("HU" to now)
+            notifyChanged()
+        } catch (e: Exception) {
+            Log.w(TAG, "live HU failed", e)
+        }
+    }
+
+    private fun applyLive() {
+        for ((id, arr) in liveHu) {
+            val pts = byId[id]?.points ?: continue
+            for (i in pts.indices) if (i < arr.size) pts[i].status = arr[i]
         }
     }
 
@@ -68,7 +107,7 @@ object DataRepo {
 
     fun refreshNow(ctx: Context) {
         val app = ctx.applicationContext
-        scope.launch { refresh(app) }
+        scope.launch { refresh(app); refreshLive(app, force = true) }
     }
 
     private suspend fun loadFromDisk(ctx: Context) = mutex.withLock {
@@ -126,6 +165,7 @@ object DataRepo {
         sites = list
         byId = list.associateBy { it.id }
         generated = gen
+        applyLive()
         notifyChanged()
     }
 

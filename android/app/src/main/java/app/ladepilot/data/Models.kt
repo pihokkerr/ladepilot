@@ -6,8 +6,8 @@ data class ChargePoint(
     val plugs: String,
     val eurKwh: Double?,
     val eurMin: Double?,
-    /** 0 unknown, 1 available, 2 occupied, 3 out of service */
-    val status: Int,
+    /** 0 unknown, 1 available, 2 occupied, 3 out of service – updated in place by live status */
+    var status: Int,
     /** free of charge */
     val free: Boolean = false,
     /** price is the operator's public list price, not per-site data */
